@@ -1,0 +1,102 @@
+{
+  "name": "Sprint1 - Sistema Anti-Incendio IoT",
+  "nodes": [
+    {
+      "id": "mqtt_trigger",
+      "name": "MQTT - Receber Telemetria",
+      "type": "n8n-nodes-base.mqttTrigger",
+      "position": [200, 300],
+      "parameters": {
+        "protocol": "mqtt",
+        "host": "broker.hivemq.com",
+        "port": "1883",
+        "topics": "fiap/iot/incendio/TAG-SETOR-B01/#",
+        "options": {}
+      }
+    },
+    {
+      "id": "mqtt_alerta",
+      "name": "MQTT - Receber Alertas",
+      "type": "n8n-nodes-base.mqttTrigger",
+      "position": [200, 480],
+      "parameters": {
+        "protocol": "mqtt",
+        "host": "broker.hivemq.com",
+        "port": "1883",
+        "topics": "fiap/iot/incendio/TAG-SETOR-B01/alerta",
+        "options": {}
+      }
+    },
+    {
+      "id": "parse_dados",
+      "name": "Parsear Dados",
+      "type": "n8n-nodes-base.code",
+      "position": [440, 300],
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nlet payload;\ntry { payload = typeof raw.body === 'string' ? JSON.parse(raw.body) : (raw.body || raw); } catch(e) { payload = raw; }\nconst m = payload.medicoes || {};\nconst agora = new Date();\nreturn [{ json: {\n  tag: payload.tag || 'TAG-SETOR-B01',\n  nome: payload.nome || 'Sistema Anti-Incendio',\n  tipo: payload.tipo || '',\n  setor: payload.setor || '',\n  local: payload.local || '',\n  status: payload.status || 'NORMAL',\n  alarme: payload.status === 'ALERTA',\n  nivel_pct: m.nivel_pct || 0,\n  limiar_pct: m.limiar_pct || 70,\n  servo_ang: m.servo_ang || 0,\n  bomba: m.bomba || false,\n  timestamp: agora.toISOString(),\n  timestamp_br: agora.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })\n}}];"
+      }
+    },
+    {
+      "id": "if_alerta",
+      "name": "E alerta?",
+      "type": "n8n-nodes-base.if",
+      "position": [680, 300],
+      "parameters": {
+        "conditions": {
+          "boolean": [{ "value1": "={{ $json.alarme }}", "value2": true }]
+        }
+      }
+    },
+    {
+      "id": "salvar_historico",
+      "name": "Salvar Historico",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [920, 200],
+      "parameters": {
+        "operation": "appendOrCreate",
+        "sheetName": { "mode": "name", "value": "Historico" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp_br": "={{ $json.timestamp_br }}",
+            "tag":          "={{ $json.tag }}",
+            "status":       "={{ $json.status }}",
+            "nivel_pct":    "={{ $json.nivel_pct }}",
+            "servo_ang":    "={{ $json.servo_ang }}",
+            "bomba":        "={{ $json.bomba }}"
+          }
+        }
+      }
+    },
+    {
+      "id": "salvar_alerta",
+      "name": "Salvar Alerta",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [920, 400],
+      "parameters": {
+        "operation": "appendOrCreate",
+        "sheetName": { "mode": "name", "value": "Alertas" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp_br": "={{ $json.timestamp_br }}",
+            "tag":          "={{ $json.tag }}",
+            "nivel_pct":    "={{ $json.nivel_pct }}",
+            "servo_ang":    "={{ $json.servo_ang }}",
+            "bomba":        "={{ $json.bomba }}"
+          }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "MQTT - Receber Telemetria": { "main": [[{ "node": "Parsear Dados", "type": "main", "index": 0 }]] },
+    "Parsear Dados":             { "main": [[{ "node": "E alerta?",     "type": "main", "index": 0 }]] },
+    "E alerta?": {
+      "main": [
+        [{ "node": "Salvar Alerta",    "type": "main", "index": 0 }],
+        [{ "node": "Salvar Historico", "type": "main", "index": 0 }]
+      ]
+    }
+  }
+}

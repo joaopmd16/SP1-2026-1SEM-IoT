@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Digital Twin - Sistema Anti-Incêndio</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mqtt/4.3.7/mqtt.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { font-family: 'Segoe UI', sans-serif; background: #0f1117; color: #e2e8f0; min-height: 100vh; }
+
+  header {
+    background: #1a1d27;
+    border-bottom: 1px solid #2d3148;
+    padding: 1rem 2rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  header h1 { font-size: 1.2rem; font-weight: 600; color: #fff; }
+  header span { font-size: 0.75rem; color: #64748b; }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 99px;
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+  .badge.ok      { background: #052e16; color: #4ade80; border: 1px solid #16a34a; }
+  .badge.alerta  { background: #450a0a; color: #f87171; border: 1px solid #dc2626; }
+  .badge.offline { background: #1c1917; color: #78716c; border: 1px solid #44403c; }
+  .dot { width:8px; height:8px; border-radius:50%; background:currentColor; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; padding: 1.5rem 2rem; }
+
+  .card {
+    background: #1a1d27;
+    border: 1px solid #2d3148;
+    border-radius: 12px;
+    padding: 1.2rem;
+    transition: border-color 0.3s;
+  }
+  .card.danger { border-color: #dc2626; background: #1a0a0a; }
+  .card label { font-size: 0.7rem; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em; }
+  .card .value { font-size: 2rem; font-weight: 700; margin: 0.3rem 0; color: #fff; transition: color 0.3s; }
+  .card .sub   { font-size: 0.75rem; color: #64748b; }
+
+  .section { padding: 0 2rem 1.5rem; }
+  .section h2 { font-size: 0.85rem; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 1rem; }
+
+  .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+  .info-row { display: flex; justify-content: space-between; padding: 0.5rem 0; border-bottom: 1px solid #2d3148; font-size: 0.85rem; }
+  .info-row span:first-child { color: #64748b; }
+  .info-row span:last-child  { color: #e2e8f0; font-weight: 500; }
+
+  .chart-card { background: #1a1d27; border: 1px solid #2d3148; border-radius: 12px; padding: 1.2rem; }
+
+  .servo-wrap { display: flex; align-items: center; justify-content: center; padding: 1rem; }
+
+  #log { background: #0f1117; border: 1px solid #2d3148; border-radius: 8px; padding: 1rem; font-family: monospace; font-size: 0.78rem; height: 180px; overflow-y: auto; color: #4ade80; }
+  #log .err  { color: #f87171; }
+  #log .warn { color: #fbbf24; }
+  #log .info { color: #64748b; }
+
+  .status-bar { display: flex; align-items: center; gap: 1rem; padding: 0.75rem 2rem; background: #1a1d27; border-top: 1px solid #2d3148; font-size: 0.75rem; color: #64748b; flex-wrap: wrap; }
+  #mqtt-status     { color: #f87171; font-weight: 600; }
+  #mqtt-status.on  { color: #4ade80; }
+
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
+  .pulsing { animation: pulse 0.5s infinite; }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>🔥 Digital Twin — Sistema Anti-Incêndio Industrial</h1>
+    <span>TAG-SETOR-B01 · Linha de Produção - Setor B · Planta Industrial SP</span>
+  </div>
+  <div id="status-badge" class="badge offline"><span class="dot"></span> Conectando...</div>
+</header>
+
+<div class="grid">
+  <div class="card" id="card-nivel">
+    <label>Nível de Calor</label>
+    <div class="value" id="val-nivel">—</div>
+    <div class="sub">Limiar: 70%</div>
+  </div>
+  <div class="card" id="card-servo">
+    <label>Ângulo do Servo</label>
+    <div class="value" id="val-servo">—</div>
+    <div class="sub">Patrulhando 0° → 180°</div>
+  </div>
+  <div class="card" id="card-bomba">
+    <label>Bomba d'Água</label>
+    <div class="value" id="val-bomba">—</div>
+    <div class="sub" id="sub-bomba">Relay desligado</div>
+  </div>
+  <div class="card" id="card-status">
+    <label>Status do Sistema</label>
+    <div class="value" id="val-status" style="font-size:1.2rem; margin-top:0.6rem;">—</div>
+    <div class="sub" id="val-ts">Aguardando dados...</div>
+  </div>
+</div>
+
+<div class="section">
+  <h2>Identificação do Ativo</h2>
+  <div class="info-grid">
+    <div>
+      <div class="info-row"><span>TAG</span><span>TAG-SETOR-B01</span></div>
+      <div class="info-row"><span>Nome</span><span>Sistema Anti-Incêndio Industrial</span></div>
+      <div class="info-row"><span>Tipo</span><span>Detector Rotativo com Supressão</span></div>
+    </div>
+    <div>
+      <div class="info-row"><span>Setor</span><span>Linha de Produção - Setor B</span></div>
+      <div class="info-row"><span>Local</span><span>Planta Industrial SP</span></div>
+      <div class="info-row"><span>Broker</span><span>HiveMQ Cloud · SSL 8884</span></div>
+    </div>
+  </div>
+</div>
+
+<div class="section" style="display:grid; grid-template-columns:1fr 280px; gap:1rem;">
+  <div class="chart-card">
+    <h2 style="font-size:0.78rem;color:#64748b;text-transform:uppercase;letter-spacing:.05em;margin-bottom:1rem;">Histórico de Nível de Calor (%)</h2>
+    <canvas id="chart" height="120"></canvas>
+  </div>
+  <div class="chart-card" style="display:flex;flex-direction:column;align-items:center;">
+    <h2 style="font-size:0.78rem;color:#64748b;text-transform:uppercase;letter-spacing:.05em;margin-bottom:0.5rem;">Servo Motor</h2>
+    <div class="servo-wrap">
+      <svg width="160" height="160" viewBox="0 0 160 160">
+        <circle cx="80" cy="80" r="70" fill="none" stroke="#2d3148" stroke-width="8"/>
+        <text x="10"  y="85" fill="#64748b" font-size="10">0°</text>
+        <text x="130" y="85" fill="#64748b" font-size="10">180°</text>
+        <text x="68"  y="18" fill="#64748b" font-size="10">90°</text>
+        <line id="servo-needle" x1="80" y1="80" x2="80" y2="15"
+              stroke="#38bdf8" stroke-width="4" stroke-linecap="round"
+              style="transform-origin:80px 80px; transform:rotate(-90deg); transition:transform 0.4s;"/>
+        <circle cx="80" cy="80" r="8" fill="#38bdf8"/>
+        <text x="80" y="148" text-anchor="middle" fill="#94a3b8" font-size="12" id="servo-label">0°</text>
+      </svg>
+    </div>
+  </div>
+</div>
+
+<div class="section" style="margin-top:1rem;">
+  <h2>Log MQTT em Tempo Real</h2>
+  <div id="log"><span class="info">Conectando ao HiveMQ Cloud...</span></div>
+</div>
+
+<div class="status-bar">
+  <span>MQTT: <span id="mqtt-status">Desconectado</span></span>
+  <span>Broker: 6b2cbf03ac7a47509ad4878be7c0f97f.s1.eu.hivemq.cloud</span>
+  <span>Tópico: fiap/iot/incendio/TAG-SETOR-B01/#</span>
+  <span id="counter">Mensagens: 0</span>
+</div>
+
+<script>
+// ── Config HiveMQ Cloud ─────────────────────────
+const BROKER_HOST = "6b2cbf03ac7a47509ad4878be7c0f97f.s1.eu.hivemq.cloud";
+const BROKER_PORT = 8884;
+const MQTT_USER   = "gelykgg";
+const MQTT_PASS   = "237Vino@";
+const TOPIC       = "fiap/iot/incendio/TAG-SETOR-B01/#";
+
+const labels = [], nivelData = [];
+let msgCount = 0;
+
+// Chart
+const ctx = document.getElementById('chart').getContext('2d');
+const chart = new Chart(ctx, {
+  type: 'line',
+  data: {
+    labels,
+    datasets: [
+      {
+        label: 'Nível (%)',
+        data: nivelData,
+        borderColor: '#38bdf8',
+        backgroundColor: 'rgba(56,189,248,0.1)',
+        tension: 0.4,
+        fill: true,
+        pointRadius: 3
+      },
+      {
+        label: 'Limiar 70%',
+        data: [],
+        borderColor: '#f87171',
+        borderDash: [6,3],
+        pointRadius: 0,
+        fill: false
+      }
+    ]
+  },
+  options: {
+    responsive: true,
+    plugins: { legend: { labels: { color:'#94a3b8', font:{ size:11 } } } },
+    scales: {
+      x: { ticks:{ color:'#64748b', maxTicksLimit:8 }, grid:{ color:'#1e2133' } },
+      y: { min:0, max:100, ticks:{ color:'#64748b' }, grid:{ color:'#1e2133' } }
+    }
+  }
+});
+
+function addLog(msg, type='') {
+  const log = document.getElementById('log');
+  const d   = new Date().toLocaleTimeString('pt-BR');
+  const el  = document.createElement('div');
+  el.className = type;
+  el.textContent = `[${d}] ${msg}`;
+  log.appendChild(el);
+  log.scrollTop = log.scrollHeight;
+  if (log.children.length > 80) log.removeChild(log.firstChild);
+}
+
+function updateUI(data) {
+  const alarme = data.status === 'ALERTA' || data.alarme === true;
+  const m      = data.medicoes || {};
+  const nivel  = m.nivel_pct  ?? data.nivel_pct  ?? 0;
+  const servo  = m.servo_ang  ?? data.servo_ang  ?? 0;
+  const bomba  = m.bomba      ?? data.bomba      ?? false;
+
+  // Cards
+  document.getElementById('val-nivel').textContent  = nivel + '%';
+  document.getElementById('val-nivel').style.color  = nivel >= 70 ? '#f87171' : '#4ade80';
+  document.getElementById('val-servo').textContent  = servo + '°';
+  document.getElementById('val-bomba').textContent  = bomba ? '💧 LIGADA' : 'Desligada';
+  document.getElementById('val-bomba').style.color  = bomba ? '#38bdf8' : '#64748b';
+  document.getElementById('sub-bomba').textContent  = bomba ? 'Relay ativado' : 'Relay desligado';
+  document.getElementById('val-status').textContent = alarme ? '🚨 ALERTA' : '✅ Normal';
+  document.getElementById('val-status').style.color = alarme ? '#f87171' : '#4ade80';
+  document.getElementById('val-ts').textContent     = new Date().toLocaleString('pt-BR');
+
+  // Badge
+  const badge = document.getElementById('status-badge');
+  badge.className = 'badge ' + (alarme ? 'alerta' : 'ok');
+  badge.innerHTML = `<span class="dot ${alarme ? 'pulsing' : ''}"></span> ${alarme ? 'ALERTA DE INCÊNDIO' : 'Sistema Normal'}`;
+
+  // Cards danger
+  ['card-nivel','card-status'].forEach(id => {
+    document.getElementById(id).classList.toggle('danger', alarme);
+  });
+
+  // Servo visual — mapeia 0-180 graus para -90 a 90 de rotação SVG
+  const rot = (servo / 180) * 180 - 90;
+  document.getElementById('servo-needle').style.transform = `rotate(${rot}deg)`;
+  document.getElementById('servo-label').textContent = servo + '°';
+
+  // Chart
+  const t = new Date().toLocaleTimeString('pt-BR');
+  labels.push(t);
+  nivelData.push(nivel);
+  chart.data.datasets[1].data = labels.map(() => 70);
+  if (labels.length > 20) { labels.shift(); nivelData.shift(); chart.data.datasets[1].data.shift(); }
+  chart.update('none');
+
+  msgCount++;
+  document.getElementById('counter').textContent = 'Mensagens: ' + msgCount;
+}
+
+// ── MQTT via WebSocket Seguro (WSS) ────────────
+const client = mqtt.connect(`wss://${BROKER_HOST}:${BROKER_PORT}/mqtt`, {
+  clientId:  'dashboard-fiap-' + Math.random().toString(16).substr(2, 8),
+  username:  MQTT_USER,
+  password:  MQTT_PASS,
+  clean:     true,
+  reconnectPeriod: 3000
+});
+
+client.on('connect', () => {
+  document.getElementById('mqtt-status').textContent = 'Conectado ✅';
+  document.getElementById('mqtt-status').classList.add('on');
+  addLog('Conectado ao HiveMQ Cloud!');
+  client.subscribe(TOPIC, err => {
+    if (!err) addLog('Inscrito em: ' + TOPIC);
+    else addLog('Erro ao inscrever: ' + err.message, 'err');
+  });
+});
+
+client.on('message', (topic, message) => {
+  try {
+    const data = JSON.parse(message.toString());
+    const m    = data.medicoes || {};
+    addLog(
+      `[${data.status}] nivel:${m.nivel_pct??'?'}% servo:${m.servo_ang??'?'}° bomba:${m.bomba?'ON':'OFF'}`,
+      data.status === 'ALERTA' ? 'warn' : ''
+    );
+    updateUI(data);
+  } catch(e) {
+    addLog('Payload inválido: ' + message.toString(), 'err');
+  }
+});
+
+client.on('error', e => {
+  addLog('Erro MQTT: ' + e.message, 'err');
+  document.getElementById('mqtt-status').textContent = 'Erro ❌';
+  document.getElementById('mqtt-status').classList.remove('on');
+});
+
+client.on('offline', () => {
+  document.getElementById('mqtt-status').textContent = 'Offline ❌';
+  document.getElementById('mqtt-status').classList.remove('on');
+  addLog('MQTT desconectado. Reconectando...', 'err');
+});
+
+client.on('reconnect', () => addLog('Tentando reconectar...', 'info'));
+</script>
+</body>
+</html>
